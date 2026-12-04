@@ -296,6 +296,59 @@ describe('TrackedPool', () => {
     });
   });
 
+  describe('named queries', () => {
+    // pg prepares a named query once per connection; the same name with a
+    // different text is rejected ("Prepared statements must be unique").
+    it('should give a named query the same text from every call site', async () => {
+      async function firstCaller() {
+        await pool.query({ name: 'users_by_id', text: 'SELECT * FROM users WHERE id = $1', values: [1] });
+      }
+      async function secondCaller() {
+        await pool.query({ name: 'users_by_id', text: 'SELECT * FROM users WHERE id = $1', values: [2] });
+      }
+
+      await firstCaller();
+      await secondCaller();
+      await secondCaller();
+
+      expect(capturedQueries).toHaveLength(3);
+      expect(capturedQueries[0].text).toContain(",func_name='firstCaller'");
+      expect(capturedQueries[1].text).toBe(capturedQueries[0].text);
+      expect(capturedQueries[2].text).toBe(capturedQueries[0].text);
+      expect(capturedQueries.map(q => q.values)).toEqual([[1], [2], [2]]);
+    });
+
+    it('should tag each name separately', async () => {
+      async function usersQuery() {
+        await pool.query({ name: 'users', text: 'SELECT * FROM users' });
+      }
+      async function postsQuery() {
+        await pool.query({ name: 'posts', text: 'SELECT * FROM users' });
+      }
+
+      await usersQuery();
+      await postsQuery();
+
+      expect(capturedQueries[0].text).toContain(",func_name='usersQuery'");
+      expect(capturedQueries[1].text).toContain(",func_name='postsQuery'");
+    });
+
+    it('should still tag unnamed queries by their own call site', async () => {
+      async function firstCaller() {
+        await pool.query({ text: 'SELECT 1' });
+      }
+      async function secondCaller() {
+        await pool.query({ text: 'SELECT 1' });
+      }
+
+      await firstCaller();
+      await secondCaller();
+
+      expect(capturedQueries[0].text).toContain(",func_name='firstCaller'");
+      expect(capturedQueries[1].text).toContain(",func_name='secondCaller'");
+    });
+  });
+
   describe('edge cases', () => {
     it('should handle empty query gracefully', async () => {
       await pool.query('');

@@ -169,6 +169,32 @@ describe.skipIf(!shouldRunIntegrationTests)('TrackedPool Integration Tests', () 
     expect(result.rows[0].query).toContain(",func_name='semicolonQuery'");
   });
 
+  it('should run a named query issued from two functions', async () => {
+    async function firstCaller() {
+      return pool.query({ name: 'named_test', text: 'SELECT $1::int as named_test', values: [1] });
+    }
+    async function secondCaller() {
+      return pool.query({ name: 'named_test', text: 'SELECT $1::int as named_test', values: [2] });
+    }
+
+    // On one connection, the second function's differently tagged text used to be
+    // rejected: "Prepared statements must be unique".
+    const client = await pool.connect();
+    try {
+      const first = await client.query({ name: 'named_client_test', text: 'SELECT 1 as named_client_test' });
+      async function otherCaller() {
+        return client.query({ name: 'named_client_test', text: 'SELECT 1 as named_client_test' });
+      }
+      const second = await otherCaller();
+      expect(first.rows).toEqual(second.rows);
+    } finally {
+      client.release();
+    }
+
+    expect((await firstCaller()).rows).toEqual([{ named_test: 1 }]);
+    expect((await secondCaller()).rows).toEqual([{ named_test: 2 }]);
+  });
+
   it('should track queries from client connections', async () => {
     // Reset pg_stat_statements
     await adminPool.query('SELECT pg_stat_statements_reset()');
