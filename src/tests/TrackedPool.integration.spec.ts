@@ -195,6 +195,25 @@ describe.skipIf(!shouldRunIntegrationTests)('TrackedPool Integration Tests', () 
     expect((await secondCaller()).rows).toEqual([{ named_test: 2 }]);
   });
 
+  it('should run a query from a function whose name would close the comment', async () => {
+    await adminPool.query('SELECT pg_stat_statements_reset()');
+
+    const handlers = { ['*/']: function () { return pool.query('SELECT 1 as star_slash_test'); } };
+    const result = await handlers['*/']();
+    expect(result.rows).toEqual([{ star_slash_test: 1 }]);
+
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const stored = await adminPool.query(`
+      SELECT query
+      FROM pg_stat_statements
+      WHERE query LIKE '%star_slash_test%'
+        AND query NOT LIKE '%pg_stat_statements%'
+    `);
+    expect(stored.rows).toHaveLength(1);
+    expect(stored.rows[0].query).toContain("func_name='*%2F'");
+  });
+
   it('should track queries from client connections', async () => {
     // Reset pg_stat_statements
     await adminPool.query('SELECT pg_stat_statements_reset()');

@@ -349,6 +349,35 @@ describe('TrackedPool', () => {
     });
   });
 
+  describe('function names', () => {
+    // Values are URL-encoded and `'` is escaped as `\'`, as the sqlcommenter spec
+    // does, so no name can end the comment or the quoted value early.
+    it('should encode a function name that would close the comment', async () => {
+      const handlers = { ['*/']: function () { return pool.query('SELECT 1'); } };
+      await handlers['*/']();
+
+      const text = capturedQueries[0].text;
+      expect(text).toContain("func_name='*%2F'");
+      expect(text.indexOf('*/')).toBe(text.length - 2);
+    });
+
+    it('should escape a quote in a function name', async () => {
+      const handlers = { ["it's"]: function () { return pool.query('SELECT 1'); } };
+      await handlers["it's"]();
+
+      expect(capturedQueries[0].text).toContain("func_name='it\\'s'*/");
+    });
+
+    it('should URL-encode a function name like the file path', async () => {
+      async function $loadUsers() {
+        await pool.query('SELECT 1');
+      }
+      await $loadUsers();
+
+      expect(capturedQueries[0].text).toContain("func_name='%24loadUsers'");
+    });
+  });
+
   describe('edge cases', () => {
     it('should handle empty query gracefully', async () => {
       await pool.query('');

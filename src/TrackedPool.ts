@@ -1,6 +1,14 @@
 import pg from "pg";
 
 /**
+ * Serializes a comment value as the sqlcommenter spec does: URL-encode, then escape `'`,
+ * so no value can end the quoted value or the comment early.
+ */
+function serializeValue(value: string): string {
+  return `'${encodeURIComponent(value).replace(/'/g, "\\'")}'`;
+}
+
+/**
  * A wrapper around pg.Pool that automatically adds tracking comments to SQL queries
  * Comments include: function name, file path, line number, and column number
  * Example format in SQL: slash-star file='.%2FfilePath%3AlineNumber%3AcolumnNumber',func_name='functionName' star-slash
@@ -59,7 +67,7 @@ export class TrackedPool extends pg.Pool {
     }
 
     const filePath = `./${relativePath}:${lineNumber}:${columnNumber}`;
-    const comment = `/*file='${encodeURIComponent(filePath)}',func_name='${functionName}'*/`;
+    const comment = `/*file=${serializeValue(filePath)},func_name=${serializeValue(functionName)}*/`;
 
     return endsWithSemicolon ? `${statement} ${comment};` : `${statement} ${comment}`;
   }
