@@ -261,6 +261,41 @@ describe('TrackedPool', () => {
     });
   });
 
+  describe('trailing semicolon', () => {
+    // After the semicolon, Postgres records the statement without the comment.
+    it('should put the tracking comment before a trailing semicolon', async () => {
+      await pool.query('SELECT 1;');
+      await pool.query('SELECT 2 ;\n  ');
+
+      expect(capturedQueries[0].text).toMatch(/^SELECT 1 \/\*file='[^']*',func_name='[^']*'\*\/;$/);
+      expect(capturedQueries[1].text).toMatch(/^SELECT 2 \/\*file='[^']*',func_name='[^']*'\*\/;$/);
+    });
+
+    it('should not add a second comment before a trailing semicolon', async () => {
+      const tagged = "SELECT 1 /*file='.%2Fa.ts%3A1%3A1',func_name='a'*/;";
+      await pool.query(tagged);
+
+      expect(capturedQueries[0].text).toBe(tagged);
+    });
+
+    it('should put the tracking comment before a semicolon in client queries', async () => {
+      const mockClient = {
+        query: vi.fn((text: string) => {
+          capturedQueries.push({ text });
+          return Promise.resolve({ rows: [], rowCount: 0, command: '', oid: 0, fields: [] });
+        }),
+        release: vi.fn(),
+      } as any;
+      pg.Pool.prototype.connect = vi.fn(() => Promise.resolve(mockClient));
+
+      const client = await pool.connect();
+      await client.query('SELECT 3;');
+      client.release();
+
+      expect(capturedQueries.at(-1)?.text).toMatch(/^SELECT 3 \/\*file='[^']*',func_name='[^']*'\*\/;$/);
+    });
+  });
+
   describe('edge cases', () => {
     it('should handle empty query gracefully', async () => {
       await pool.query('');

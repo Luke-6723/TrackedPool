@@ -10,15 +10,21 @@ export class TrackedPool extends pg.Pool {
    * Adds tracking comment to SQL query
    * @param sql The SQL query string
    * @param callSite Stack trace entry containing caller information
-   * @returns SQL query with tracking comment prepended
+   * @returns SQL query with tracking comment appended, before any trailing semicolon
    */
   private addTrackingComment(sql: string, callSite?: NodeJS.CallSite): string {
     if (!callSite) {
       return sql;
     }
 
+    // The comment goes before a trailing semicolon: after it, Postgres records the
+    // statement without the comment.
+    const trimmed = sql.trim();
+    const endsWithSemicolon = trimmed.endsWith(";");
+    const statement = endsWithSemicolon ? trimmed.slice(0, -1).trimEnd() : trimmed;
+
     // Check if SQL already has a tracking comment (to prevent duplicates)
-    if (sql.trim().endsWith("*/") && sql.includes("/*file='")) {
+    if (statement.endsWith("*/") && statement.includes("/*file='")) {
       return sql;
     }
 
@@ -50,7 +56,7 @@ export class TrackedPool extends pg.Pool {
     const filePath = `./${relativePath}:${lineNumber}:${columnNumber}`;
     const comment = `/*file='${encodeURIComponent(filePath)}',func_name='${functionName}'*/`;
 
-    return sql.trim() + " " + comment;
+    return endsWithSemicolon ? `${statement} ${comment};` : `${statement} ${comment}`;
   }
 
   /**

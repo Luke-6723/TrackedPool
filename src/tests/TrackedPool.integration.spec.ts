@@ -148,6 +148,27 @@ describe.skipIf(!shouldRunIntegrationTests)('TrackedPool Integration Tests', () 
     expect(selectQuery?.query).toContain('/*func_name=selectUsers');
   });
 
+  it('should keep the tracking comment of a query ending in a semicolon', async () => {
+    await adminPool.query('SELECT pg_stat_statements_reset()');
+
+    async function semicolonQuery() {
+      await pool.query('SELECT 4242 as semicolon_test;');
+    }
+    await semicolonQuery();
+
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const result = await adminPool.query(`
+      SELECT query
+      FROM pg_stat_statements
+      WHERE query LIKE '%semicolon_test%'
+        AND query NOT LIKE '%pg_stat_statements%'
+    `);
+
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].query).toContain(",func_name='semicolonQuery'");
+  });
+
   it('should track queries from client connections', async () => {
     // Reset pg_stat_statements
     await adminPool.query('SELECT pg_stat_statements_reset()');
