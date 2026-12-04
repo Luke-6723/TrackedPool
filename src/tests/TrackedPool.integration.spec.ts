@@ -94,8 +94,7 @@ describe.skipIf(!shouldRunIntegrationTests)('TrackedPool Integration Tests', () 
     const result = await adminPool.query(`
       SELECT query
       FROM pg_stat_statements
-      WHERE query LIKE '%test_users%/*func_name=%'
-        AND query NOT LIKE '%pg_stat_statements%'
+      WHERE query LIKE 'SELECT COUNT(*) FROM test_users%/*file=%'
     `);
 
     expect(result.rows.length).toBeGreaterThan(0);
@@ -130,7 +129,7 @@ describe.skipIf(!shouldRunIntegrationTests)('TrackedPool Integration Tests', () 
     const result = await adminPool.query(`
       SELECT query
       FROM pg_stat_statements
-      WHERE query LIKE '%test_users%/*func_name=%'
+      WHERE query LIKE '%test_users%/*file=%'
         AND query NOT LIKE '%pg_stat_statements%'
       ORDER BY query
     `);
@@ -140,12 +139,12 @@ describe.skipIf(!shouldRunIntegrationTests)('TrackedPool Integration Tests', () 
     // Find the INSERT query
     const insertQuery = result.rows.find(row => row.query.includes('INSERT INTO test_users'));
     expect(insertQuery).toBeDefined();
-    expect(insertQuery?.query).toContain('/*func_name=insertUser');
+    expect(insertQuery?.query).toContain(",func_name='insertUser'");
 
     // Find the SELECT query
     const selectQuery = result.rows.find(row => row.query.includes('SELECT * FROM test_users'));
     expect(selectQuery).toBeDefined();
-    expect(selectQuery?.query).toContain('/*func_name=selectUsers');
+    expect(selectQuery?.query).toContain(",func_name='selectUsers'");
   });
 
   it('should track queries from client connections', async () => {
@@ -171,14 +170,15 @@ describe.skipIf(!shouldRunIntegrationTests)('TrackedPool Integration Tests', () 
     const result = await adminPool.query(`
       SELECT query
       FROM pg_stat_statements
-      WHERE query LIKE '%client_test%/*func_name=%'
+      WHERE query LIKE '%client_test%/*file=%'
         AND query NOT LIKE '%pg_stat_statements%'
     `);
 
     expect(result.rows.length).toBeGreaterThan(0);
     
     const query = result.rows[0].query;
-    expect(query).toContain('SELECT 1 as client_test');
-    expect(query).toContain('/*func_name=clientQuery');
+    // pg_stat_statements stores constants as parameters.
+    expect(query).toContain('SELECT $1 as client_test');
+    expect(query).toContain(",func_name='clientQuery'");
   });
 });
