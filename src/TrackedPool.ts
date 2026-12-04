@@ -1,24 +1,43 @@
 import pg from "pg";
 
 /**
+ * Serializes a comment value as the sqlcommenter spec does: URL-encode, then escape `'`,
+ * so no value can end the quoted value or the comment early.
+ */
+function serializeValue(value: string): string {
+  return `'${encodeURIComponent(value).replace(/'/g, "\\'")}'`;
+}
+
+/**
  * A wrapper around pg.Pool that automatically adds tracking comments to SQL queries
  * Comments include: function name, file path, line number, and column number
  * Example format in SQL: slash-star file='.%2FfilePath%3AlineNumber%3AcolumnNumber',func_name='functionName' star-slash
  */
 export class TrackedPool extends pg.Pool {
+  // pg prepares a named query once per connection, and rejects the same name with a
+  // different text ("Prepared statements must be unique"). A named query therefore
+  // keeps the text it got on first use, whichever function sends it later.
+  private namedQueryTexts = new Map<string, string>();
+
   /**
    * Adds tracking comment to SQL query
    * @param sql The SQL query string
    * @param callSite Stack trace entry containing caller information
-   * @returns SQL query with tracking comment prepended
+   * @returns SQL query with tracking comment appended, before any trailing semicolon
    */
   private addTrackingComment(sql: string, callSite?: NodeJS.CallSite): string {
     if (!callSite) {
       return sql;
     }
 
+    // The comment goes before a trailing semicolon: after it, Postgres records the
+    // statement without the comment.
+    const trimmed = sql.trim();
+    const endsWithSemicolon = trimmed.endsWith(";");
+    const statement = endsWithSemicolon ? trimmed.slice(0, -1).trimEnd() : trimmed;
+
     // Check if SQL already has a tracking comment (to prevent duplicates)
-    if (sql.trim().endsWith("*/") && sql.includes("/*file='")) {
+    if (statement.endsWith("*/") && statement.includes("/*file='")) {
       return sql;
     }
 
@@ -48,9 +67,26 @@ export class TrackedPool extends pg.Pool {
     }
 
     const filePath = `./${relativePath}:${lineNumber}:${columnNumber}`;
-    const comment = `/*file='${encodeURIComponent(filePath)}',func_name='${functionName}'*/`;
+    const comment = `/*file=${serializeValue(filePath)},func_name=${serializeValue(functionName)}*/`;
 
-    return sql.trim() + " " + comment;
+    return endsWithSemicolon ? `${statement} ${comment};` : `${statement} ${comment}`;
+  }
+
+  /**
+   * Adds the tracking comment to a query config object, keeping a named query's text stable
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private trackConfig(config: any, callSite?: NodeJS.CallSite): any {
+    if (typeof config.name !== "string" || typeof config.text !== "string") {
+      return { ...config, text: this.addTrackingComment(config.text, callSite) };
+    }
+    const key = `${config.name}\u0000${config.text}`;
+    let text = this.namedQueryTexts.get(key);
+    if (text === undefined) {
+      text = this.addTrackingComment(config.text, callSite);
+      this.namedQueryTexts.set(key, text);
+    }
+    return { ...config, text };
   }
 
   /**
@@ -102,11 +138,7 @@ export class TrackedPool extends pg.Pool {
       return super.query(trackedQuery, values, callback);
     } else if (queryTextOrConfig && typeof queryTextOrConfig === "object") {
       // Query config object: query({ text, values, ... })
-      const trackedConfig = {
-        ...queryTextOrConfig,
-        text: this.addTrackingComment(queryTextOrConfig.text, callSite)
-      };
-      return super.query(trackedConfig, values, callback);
+      return super.query(this.trackConfig(queryTextOrConfig, callSite), values, callback);
     }
 
     // Fallback to original behavior
@@ -144,6 +176,7 @@ export class TrackedPool extends pg.Pool {
   private wrapClient(client: pg.PoolClient): pg.PoolClient {
     const originalQuery = client.query.bind(client);
     const addTrackingComment = this.addTrackingComment.bind(this);
+    const trackConfig = this.trackConfig.bind(this);
     const getCallerSite = this.getCallerSite.bind(this);
 
     // Override the query method
@@ -156,11 +189,7 @@ export class TrackedPool extends pg.Pool {
         const trackedQuery = addTrackingComment(queryTextOrConfig, callSite);
         return originalQuery(trackedQuery, values, callback);
       } else if (queryTextOrConfig && typeof queryTextOrConfig === "object") {
-        const trackedConfig = {
-          ...queryTextOrConfig,
-          text: addTrackingComment(queryTextOrConfig.text, callSite)
-        };
-        return originalQuery(trackedConfig, values, callback);
+        return originalQuery(trackConfig(queryTextOrConfig, callSite), values, callback);
       }
 
       return originalQuery(queryTextOrConfig, values, callback);

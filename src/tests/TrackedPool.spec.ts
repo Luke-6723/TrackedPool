@@ -261,6 +261,123 @@ describe('TrackedPool', () => {
     });
   });
 
+  describe('trailing semicolon', () => {
+    // After the semicolon, Postgres records the statement without the comment.
+    it('should put the tracking comment before a trailing semicolon', async () => {
+      await pool.query('SELECT 1;');
+      await pool.query('SELECT 2 ;\n  ');
+
+      expect(capturedQueries[0].text).toMatch(/^SELECT 1 \/\*file='[^']*',func_name='[^']*'\*\/;$/);
+      expect(capturedQueries[1].text).toMatch(/^SELECT 2 \/\*file='[^']*',func_name='[^']*'\*\/;$/);
+    });
+
+    it('should not add a second comment before a trailing semicolon', async () => {
+      const tagged = "SELECT 1 /*file='.%2Fa.ts%3A1%3A1',func_name='a'*/;";
+      await pool.query(tagged);
+
+      expect(capturedQueries[0].text).toBe(tagged);
+    });
+
+    it('should put the tracking comment before a semicolon in client queries', async () => {
+      const mockClient = {
+        query: vi.fn((text: string) => {
+          capturedQueries.push({ text });
+          return Promise.resolve({ rows: [], rowCount: 0, command: '', oid: 0, fields: [] });
+        }),
+        release: vi.fn(),
+      } as any;
+      pg.Pool.prototype.connect = vi.fn(() => Promise.resolve(mockClient));
+
+      const client = await pool.connect();
+      await client.query('SELECT 3;');
+      client.release();
+
+      expect(capturedQueries.at(-1)?.text).toMatch(/^SELECT 3 \/\*file='[^']*',func_name='[^']*'\*\/;$/);
+    });
+  });
+
+  describe('named queries', () => {
+    // pg prepares a named query once per connection; the same name with a
+    // different text is rejected ("Prepared statements must be unique").
+    it('should give a named query the same text from every call site', async () => {
+      async function firstCaller() {
+        await pool.query({ name: 'users_by_id', text: 'SELECT * FROM users WHERE id = $1', values: [1] });
+      }
+      async function secondCaller() {
+        await pool.query({ name: 'users_by_id', text: 'SELECT * FROM users WHERE id = $1', values: [2] });
+      }
+
+      await firstCaller();
+      await secondCaller();
+      await secondCaller();
+
+      expect(capturedQueries).toHaveLength(3);
+      expect(capturedQueries[0].text).toContain(",func_name='firstCaller'");
+      expect(capturedQueries[1].text).toBe(capturedQueries[0].text);
+      expect(capturedQueries[2].text).toBe(capturedQueries[0].text);
+      expect(capturedQueries.map(q => q.values)).toEqual([[1], [2], [2]]);
+    });
+
+    it('should tag each name separately', async () => {
+      async function usersQuery() {
+        await pool.query({ name: 'users', text: 'SELECT * FROM users' });
+      }
+      async function postsQuery() {
+        await pool.query({ name: 'posts', text: 'SELECT * FROM users' });
+      }
+
+      await usersQuery();
+      await postsQuery();
+
+      expect(capturedQueries[0].text).toContain(",func_name='usersQuery'");
+      expect(capturedQueries[1].text).toContain(",func_name='postsQuery'");
+    });
+
+    it('should still tag unnamed queries by their own call site', async () => {
+      async function firstCaller() {
+        await pool.query({ text: 'SELECT 1' });
+      }
+      async function secondCaller() {
+        await pool.query({ text: 'SELECT 1' });
+      }
+
+      await firstCaller();
+      await secondCaller();
+
+      expect(capturedQueries[0].text).toContain(",func_name='firstCaller'");
+      expect(capturedQueries[1].text).toContain(",func_name='secondCaller'");
+    });
+  });
+
+  describe('function names', () => {
+    // Values are URL-encoded and `'` is escaped as `\'`, as the sqlcommenter spec
+    // does, so no name can end the comment or the quoted value early.
+    it('should encode a function name that would close the comment', async () => {
+      const handlers = { ['*/']: function () { return pool.query('SELECT 1'); } };
+      await handlers['*/']();
+
+      const text = capturedQueries[0].text;
+      expect(text).toContain("func_name='*%2F'");
+      expect(text.indexOf('*/')).toBe(text.length - 2);
+    });
+
+    it('should escape a quote in a function name', async () => {
+      const handlers = { ["it's"]: function () { return pool.query('SELECT 1'); } };
+      await handlers["it's"]();
+
+      expect(capturedQueries[0].text).toContain("func_name='it\\'s'*/");
+    });
+
+    it('should URL-encode a function name like the file path', async () => {
+      async function $loadUsers() {
+        await pool.query('SELECT 1');
+      }
+      await $loadUsers();
+
+      expect(capturedQueries[0].text).toContain("func_name='%24loadUsers'");
+    });
+  });
+
   describe('edge cases', () => {
     it('should handle empty query gracefully', async () => {
       await pool.query('');
