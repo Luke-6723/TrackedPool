@@ -6,6 +6,7 @@ describe('TrackedPool', () => {
   let pool: TrackedPool;
   let capturedQueries: Array<{ text: string; values?: any[] }> = [];
   let originalQuery: any;
+  let originalConnect: any;
 
   beforeEach(() => {
     // Reset captured queries
@@ -20,8 +21,9 @@ describe('TrackedPool', () => {
       password: 'test',
     });
 
-    // Store the original query method
+    // Store the original query and connect methods
     originalQuery = pg.Pool.prototype.query;
+    originalConnect = pg.Pool.prototype.connect;
 
     // Mock the parent class's query method to capture queries
     pg.Pool.prototype.query = vi.fn(function(this: any, ...args: any[]) {
@@ -57,8 +59,9 @@ describe('TrackedPool', () => {
   });
 
   afterEach(async () => {
-    // Restore the original query method
+    // Restore the original query and connect methods
     pg.Pool.prototype.query = originalQuery;
+    pg.Pool.prototype.connect = originalConnect;
     await pool.end();
   });
 
